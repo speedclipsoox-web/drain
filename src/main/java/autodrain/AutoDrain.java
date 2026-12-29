@@ -12,7 +12,9 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.fluid.FluidState;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
@@ -26,6 +28,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -41,7 +44,12 @@ public class AutoDrain implements ClientModInitializer {
     private final Map<BlockPos, Long> targets = new HashMap<>();
     // Onceki tickte var olan su kaynaklari (sadece yeni konulanlar hedeflenir)
     private Set<BlockPos> knownWater = null;
-    private long tick, nextPlace, ownBucketUntil;
+    private BlockPos lastCenter;                       // onceki taramanin merkezi
+    private final Set<BlockPos> ownWater = new HashSet<>();
+    private long tick, nextPlace, ownBucketUntil, holdingWebUntil;
+    // Senin (veya modun) koydugu aglar -> koyuldugu tick. 60 sn hatirlanir.
+    private final Map<BlockPos, Long> myWebs = new HashMap<>();
+    private Set<BlockPos> knownWebs = null;
     private int returnSlot = -1;
 
     @Override
@@ -63,6 +71,9 @@ public class AutoDrain implements ClientModInitializer {
             lastWorld = world;
             knownWater = null;
             targets.clear();
+            ownWater.clear();
+            myWebs.clear();
+            knownWebs = null;
             returnSlot = -1;
         }
 
@@ -82,25 +93,39 @@ public class AutoDrain implements ClientModInitializer {
             ownBucketUntil = tick + 15;
         }
 
+        if (player.getMainHandStack().isOf(Items.COBWEB) || player.getOffHandStack().isOf(Items.COBWEB)) {
+            holdingWebUntil = tick + 10;
+        }
+        trackWebs(player, world);
+
         Set<BlockPos> water = scan(player, world);
+        BlockPos center = player.getBlockPos();
         if (knownWater != null) {
             for (BlockPos pos : water) {
-                boolean own = config.ignoreOwnWater && tick <= ownBucketUntil;
-                if (!knownWater.contains(pos) && !own) targets.put(pos, tick);
+                // Yurudugun icin taramaya yeni giren su "yeni konulmus" sayilmaz
+                if (knownWater.contains(pos) || !pos.isWithinDistance(lastCenter, 7)) continue;
+                if (tick <= ownBucketUntil) ownWater.add(pos);
+                targets.put(pos, tick);
             }
         }
         knownWater = water;
+        lastCenter = center.toImmutable();
         targets.keySet().removeIf(pos -> !water.contains(pos));
+        // Mod kapaliyken konulan sular "eski su" olur
+        if (!config.enabled) targets.clear();
 
         if (!config.enabled || mc.currentScreen != null || tick < nextPlace) return;
+        if (config.pauseWhileUsing && player.isUsingItem()) return;
+        if (config.weaponOnly && !holdingWeapon(player)) return;
 
-        for (Map.Entry<BlockPos, Long> entry : targets.entrySet()) {
-            BlockPos pos = entry.getKey();
-            if (tick - entry.getValue() < config.delayTicks) continue;
-            if (config.onlyNearCobweb && !nearCobweb(world, pos)) continue;
-            if (config.onlyNearPlayer && !nearPlayer(player, world, pos)) continue;
+        for (BlockPos pos : config.coverOld ? water : targets.keySet()) {
+            if (tick - targets.getOrDefault(pos, 0L) < config.delayTicks) continue;
+            if (config.ignoreOwnWater && ownWater.contains(pos)) continue;
+            if (!wanted(player, world, pos)) continue;
             if (place(mc, player, world, pos)) {
                 nextPlace = tick + config.cooldownTicks;
+                holdingWebUntil = tick + 10;
+                if (config.notify) player.sendMessage(Text.literal("AutoDrain: su kapatıldı"), true);
                 break;
             }
         }
@@ -121,21 +146,83 @@ public class AutoDrain implements ClientModInitializer {
         return found;
     }
 
-    private boolean nearCobweb(ClientWorld world, BlockPos pos) {
-        for (BlockPos p : BlockPos.iterate(pos.add(-2, -1, -2), pos.add(2, 1, 2))) {
-            if (world.getBlockState(p).isOf(Blocks.COBWEB)) return true;
+    private boolean wanted(ClientPlayerEntity self, ClientWorld world, BlockPos water) {
+        if (config.onlyThreat) {
+            if (!wouldBreakWeb(world, water)) return false;
+        } else if (config.ownWebsOnly && !nearMyWeb(water)) {
+            return false;
+        }
+        if (!config.needPlayer) return true;
+        Vec3d center = Vec3d.ofCenter(water);
+        for (PlayerEntity other : world.getPlayers()) {
+            if (other == self || other.isSpectator() || !other.isAlive()) continue;
+            if (other.getBoundingBox().expand(config.playerDistance).contains(center)) return true;
         }
         return false;
     }
 
-    private boolean nearPlayer(ClientPlayerEntity self, ClientWorld world, BlockPos pos) {
-        Vec3d center = Vec3d.ofCenter(pos);
-        for (PlayerEntity other : world.getPlayers()) {
-            if (other == self || other.isSpectator() || !other.isAlive()) continue;
-            Box box = other.getBoundingBox().expand(config.playerDistance);
-            if (box.contains(center)) return true;
+    // Suyun akisini taklit eder: once asagi, altı doluysa yana en fazla 7 blok
+    private boolean wouldBreakWeb(ClientWorld world, BlockPos source) {
+        ArrayDeque<BlockPos> queue = new ArrayDeque<>();
+        Map<BlockPos, Integer> spread = new HashMap<>(); // pos -> yana akis mesafesi
+        queue.add(source);
+        spread.put(source, 0);
+        while (!queue.isEmpty()) {
+            BlockPos pos = queue.poll();
+            if (isTargetWeb(world, pos)) return true;
+            int dist = spread.get(pos);
+            BlockPos below = pos.down();
+            if (source.getY() - below.getY() <= 8 && canFlowInto(world, below)) {
+                if (spread.putIfAbsent(below, 0) == null) queue.add(below);
+                continue;
+            }
+            if (dist >= 7) continue;
+            for (Direction dir : Direction.Type.HORIZONTAL) {
+                BlockPos next = pos.offset(dir);
+                if (canFlowInto(world, next) && spread.putIfAbsent(next, dist + 1) == null) queue.add(next);
+            }
         }
         return false;
+    }
+
+    private boolean canFlowInto(ClientWorld world, BlockPos pos) {
+        BlockState state = world.getBlockState(pos);
+        return state.isReplaceable() || state.isOf(Blocks.COBWEB);
+    }
+
+    private boolean isTargetWeb(ClientWorld world, BlockPos pos) {
+        if (!world.getBlockState(pos).isOf(Blocks.COBWEB)) return false;
+        return !config.ownWebsOnly || myWebs.containsKey(pos);
+    }
+
+    private boolean nearMyWeb(BlockPos water) {
+        double max = config.webDistance * config.webDistance;
+        for (BlockPos web : myWebs.keySet()) {
+            if (web.getSquaredDistance(water) <= max) return true;
+        }
+        return false;
+    }
+
+    // Elinde ag varken yakinda beliren yeni aglari "benim" say
+    private void trackWebs(ClientPlayerEntity player, ClientWorld world) {
+        Set<BlockPos> webs = new HashSet<>();
+        BlockPos center = player.getBlockPos();
+        for (BlockPos p : BlockPos.iterate(center.add(-8, -8, -8), center.add(8, 8, 8))) {
+            if (world.getBlockState(p).isOf(Blocks.COBWEB)) webs.add(p.toImmutable());
+        }
+        if (knownWebs != null && tick <= holdingWebUntil) {
+            for (BlockPos p : webs) {
+                if (!knownWebs.contains(p) && p.getSquaredDistance(center) <= 36) myWebs.put(p, tick);
+            }
+        }
+        knownWebs = webs;
+        myWebs.values().removeIf(placed -> tick - placed > 1200);
+    }
+
+    private boolean holdingWeapon(ClientPlayerEntity player) {
+        ItemStack held = player.getMainHandStack();
+        return held.isIn(ItemTags.SWORDS) || held.isIn(ItemTags.AXES)
+                || held.isOf(Items.MACE) || held.isOf(Items.COBWEB);
     }
 
     // Hedef nokta ayarlanan gorus acisinin icinde mi (180 = her yon)

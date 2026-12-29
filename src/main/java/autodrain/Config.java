@@ -9,22 +9,85 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public class Config {
+    // Genel
     public boolean enabled = true;
-    public double range = 4.5;            // en fazla mesafe (blok)
-    public int delayTicks = 2;            // su gorulunce bekleme (20 tick = 1 sn)
-    public int cooldownTicks = 4;         // iki orumcek agi arasi bekleme
-    public boolean lineOfSight = true;   // sadece gorunen yuze koy
-    public int viewAngle = 60;           // bakis yonunden en fazla aci, 180 = her yon
-    public boolean switchBack = true;     // eski slota don
-    public boolean onlyNearCobweb = true; // sadece orumcek agi yanindaki su
-    public boolean onlyNearPlayer = true; // sadece baska oyuncu yanindaki su
-    public double playerDistance = 3.0;   // "yaninda" mesafesi
-    public boolean ignoreOwnWater = true; // kendi koydugun suyu kapatma
+    public boolean pauseWhileUsing = true;
+    public boolean weaponOnly = false;
+    public boolean switchBack = true;
+    public boolean notify = true;
+    // Hedef
+    public boolean needPlayer = true;
+    public double playerDistance = 3.0;
+    public boolean ownWebsOnly = true;
+    public boolean onlyThreat = true;    // sadece agi bozacak su
+    public double webDistance = 2.0;
+    public boolean ignoreOwnWater = true;
+    public boolean coverOld = false;     // once konulmus sular da hedef
+    // Yerlestirme
+    public double range = 4.5;
+    public int delayTicks = 2;
+    public int cooldownTicks = 4;
+    public int viewAngle = 70;
+    public boolean lineOfSight = true;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     private static Path path() {
         return FabricLoader.getInstance().getConfigDir().resolve("autodrain.json");
+    }
+
+    // ---- Hazir ayarlar ----
+    public static Config safe() {
+        Config c = new Config();
+        c.weaponOnly = true;
+        c.delayTicks = 5;
+        c.cooldownTicks = 8;
+        c.viewAngle = 45;
+        c.range = 4.0;
+        return c;
+    }
+
+    public static Config balanced() {
+        return new Config();
+    }
+
+    public static Config free() {
+        Config c = new Config();
+        c.ownWebsOnly = false;
+        c.playerDistance = 5.0;
+        c.delayTicks = 0;
+        c.cooldownTicks = 1;
+        c.viewAngle = 180;
+        c.lineOfSight = false;
+        return c;
+    }
+
+    // ---- Kayitli profiller (config/autodrain-profil1.json ...) ----
+    private static Path slotPath(int slot) {
+        return FabricLoader.getInstance().getConfigDir().resolve("autodrain-profil" + slot + ".json");
+    }
+
+    public static boolean hasSlot(int slot) {
+        return Files.exists(slotPath(slot));
+    }
+
+    public boolean saveSlot(int slot) {
+        try {
+            Files.writeString(slotPath(slot), GSON.toJson(this));
+            return true;
+        } catch (IOException e) {
+            System.err.println("[AutoDrain] profil kaydedilemedi: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public static Config loadSlot(int slot) {
+        try {
+            return GSON.fromJson(Files.readString(slotPath(slot)), Config.class);
+        } catch (IOException | RuntimeException e) {
+            System.err.println("[AutoDrain] profil okunamadi: " + e.getMessage());
+            return null;
+        }
     }
 
     public static Config load() {

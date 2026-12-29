@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "autodrain",
+  "version": "1.0.0",
+  "name": "AutoDrain",
+  "environment": "client",
+  "entrypoints": { "client": ["autodrain.AutoDrain"], "modmenu": ["autodrain.ModMenuIntegration"] },
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.21.11", "fabric-api": "*", "java": ">=21" }
+}

@@ -5,6 +5,7 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.tooltip.Tooltip;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.SliderWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 
@@ -16,7 +17,7 @@ import java.util.function.DoubleConsumer;
 import java.util.function.DoubleFunction;
 
 public class ConfigScreen extends Screen {
-    private static final String[] TABS = {"Genel", "Hedef", "Koyma", "Görüş", "Profiller"};
+    private static final String[] TABS = {"Genel", "Hedef", "Koyma", "Görüş", "Liste", "Profil"};
 
     private static final int PANEL = 0xD0101418, CARD = 0x30FFFFFF, ACCENT = 0xFF3DDC84;
     private static final int WHITE = 0xFFFFFFFF, GRAY = 0xFFB0B8C0;
@@ -27,6 +28,7 @@ public class ConfigScreen extends Screen {
     private final List<Row> rows = new ArrayList<>();
     private int tab, confirmSlot, left, panelWidth, step, buttonsY;
     private String status = "";
+    private int page;
 
     public ConfigScreen(Screen parent) {
         super(Text.literal("AutoDrain Ayarları"));
@@ -85,6 +87,7 @@ public class ConfigScreen extends Screen {
                 toggle("Görünmeyene koyma", "Duvar arkasına koymaz", () -> c.lineOfSight, v -> c.lineOfSight = v);
             }
             case 3 -> initView(c);
+            case 4 -> initList(c);
             default -> {
                 preset("Güvenli", "Yavaş, dar açı, silahla", Config.safe());
                 preset("Dengeli", "Varsayılan ayarlar", Config.balanced());
@@ -97,6 +100,49 @@ public class ConfigScreen extends Screen {
                 .dimensions(width / 2 - 154, buttonsY, 150, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.literal("Kaydet ve çık"), b -> close())
                 .dimensions(width / 2 + 4, buttonsY, 150, 20).build());
+    }
+
+    // ---- Liste sekmesi ----
+    private void initList(Config c) {
+        addDrawableChild(ButtonWidget.builder(listLabel(c.listMode), b -> {
+            c.listMode = Config.ListMode.values()[(c.listMode.ordinal() + 1) % 3];
+            b.setMessage(listLabel(c.listMode));
+        }).dimensions(left + 8, 44, panelWidth - 16, 20).build());
+
+        TextFieldWidget field = new TextFieldWidget(textRenderer, left + 9, 69, panelWidth - 80, 18,
+                Text.literal("Oyuncu adı"));
+        field.setMaxLength(16);
+        field.setPlaceholder(Text.literal("Oyuncu adı yaz"));
+        addDrawableChild(field);
+        addDrawableChild(ButtonWidget.builder(Text.literal("Ekle"), b -> {
+            c.addPlayer(field.getText().trim());
+            clearAndInit();
+        }).dimensions(left + panelWidth - 64, 68, 56, 20).build());
+
+        int pages = Math.max(1, (c.players.size() + 4) / 5);
+        page = Math.min(page, pages - 1);
+        for (int i = page * 5; i < Math.min(c.players.size(), page * 5 + 5); i++) {
+            String name = c.players.get(i);
+            int y = 92 + (i % 5) * 20;
+            addDrawableChild(ButtonWidget.builder(Text.literal(name + "  ✕ sil"), b -> {
+                c.removePlayer(name);
+                clearAndInit();
+            }).dimensions(left + 8, y, panelWidth - 16, 18).build());
+        }
+        if (pages > 1) {
+            addDrawableChild(ButtonWidget.builder(Text.literal("Sayfa " + (page + 1) + "/" + pages + " ▶"), b -> {
+                page = (page + 1) % pages;
+                clearAndInit();
+            }).dimensions(width / 2 - 50, 194, 100, 18).build());
+        }
+    }
+
+    private static Text listLabel(Config.ListMode mode) {
+        return Text.literal(switch (mode) {
+            case KAPALI -> "Liste: KAPALI";
+            case BEYAZ -> "Beyaz liste: bunların suyuna dokunma";
+            case KARA -> "Kara liste: sadece bunların suyunu kapat";
+        });
     }
 
     // ---- Görüş sekmesi ----
@@ -238,6 +284,8 @@ public class ConfigScreen extends Screen {
 
     private void apply(Config values, String message) {
         values.enabled = AutoDrain.config.enabled; // modun açık/kapalı durumu değişmez
+        values.listMode = AutoDrain.config.listMode; // oyuncu listen de korunur
+        values.players = AutoDrain.config.players;
         AutoDrain.config = values;
         AutoDrain.config.save();
         confirmSlot = 0;
@@ -266,7 +314,7 @@ public class ConfigScreen extends Screen {
                     left + 12, row.y() + (step - 22) / 2 + 12 + (step - 28) / 3, GRAY);
         }
         if (tab == 3) drawView(context);
-        if (tab == 4) context.drawCenteredTextWithShadow(textRenderer, status, width / 2, 206, ACCENT);
+        if (tab == 5) context.drawCenteredTextWithShadow(textRenderer, status, width / 2, 206, ACCENT);
     }
 
     @Override

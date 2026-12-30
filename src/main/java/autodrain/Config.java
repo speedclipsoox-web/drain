@@ -9,6 +9,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 public class Config {
+    // Oyuncu listesi
+    public enum ListMode { KAPALI, BEYAZ, KARA }
+    public ListMode listMode = ListMode.KAPALI;
+    public java.util.List<String> players = new java.util.ArrayList<>();
+
+    public boolean isListed(String name) {
+        return players.stream().anyMatch(name::equalsIgnoreCase);
+    }
+
+    public void addPlayer(String name) {
+        if (!name.isEmpty() && !isListed(name)) players.add(name);
+    }
+
+    public void removePlayer(String name) {
+        players.removeIf(name::equalsIgnoreCase);
+    }
+
     // Genel
     public boolean enabled = true;
     public boolean pauseWhileUsing = true;

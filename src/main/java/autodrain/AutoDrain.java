@@ -47,7 +47,8 @@ import java.util.Set;
 
 public class AutoDrain implements ClientModInitializer {
     static Config config;
-    private KeyBinding toggle;
+    private KeyBinding toggle, listKey;
+    private final Map<BlockPos, String> waterOwner = new HashMap<>(); // suyu kim koydu (tahmin)
     private ClientWorld lastWorld;
 
     // Su kaynagi -> ilk goruldugu tick
@@ -71,6 +72,9 @@ public class AutoDrain implements ClientModInitializer {
         toggle = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.autodrain.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_R,
                 KeyBinding.Category.create(Identifier.of("autodrain", "main"))));
+        listKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.autodrain.list", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN,
+                toggle.getCategory()));
         ClientTickEvents.END_CLIENT_TICK.register(this::onTick);
     }
 
@@ -85,6 +89,7 @@ public class AutoDrain implements ClientModInitializer {
             knownWater = null;
             targets.clear();
             ownWater.clear();
+            waterOwner.clear();
             myWebs.clear();
             washedAt.clear();
             knownWebs = null;
@@ -95,6 +100,18 @@ public class AutoDrain implements ClientModInitializer {
             config.enabled = !config.enabled;
             config.save();
             player.sendMessage(Text.literal("AutoDrain: " + (config.enabled ? "ACIK" : "KAPALI")), true);
+        }
+
+        // Baktigin oyuncuyu listeye ekle / listeden cikar
+        while (listKey.wasPressed()) {
+            if (mc.targetedEntity instanceof PlayerEntity other) {
+                String name = other.getName().getString();
+                boolean listed = config.isListed(name);
+                if (listed) config.removePlayer(name); else config.addPlayer(name);
+                config.save();
+                player.sendMessage(Text.literal("AutoDrain: " + name
+                        + (listed ? " listeden çıkarıldı" : " listeye eklendi")), true);
+            }
         }
 
         // Yerlestirmeden bir tick sonra eski slota don
@@ -127,12 +144,15 @@ public class AutoDrain implements ClientModInitializer {
                 if (knownWater.contains(pos) || !pos.isWithinDistance(lastCenter, 7)) continue;
                 if (tick <= ownBucketUntil) ownWater.add(pos);
                 targets.put(pos, tick);
+                String owner = guessOwner(player, world, pos);
+                if (owner != null) waterOwner.put(pos, owner);
             }
         }
         knownWater = water;
         lastCenter = center.toImmutable();
         targets.keySet().removeIf(pos -> !water.contains(pos));
         ownWater.retainAll(water);
+        waterOwner.keySet().retainAll(water);
         // Mod kapaliyken konulan sular "eski su" olur
         if (!config.enabled) targets.clear();
 
@@ -147,6 +167,7 @@ public class AutoDrain implements ClientModInitializer {
         for (BlockPos pos : order) {
             if (tick - targets.getOrDefault(pos, 0L) < config.delayTicks) continue;
             if (config.ignoreOwnWater && ownWater.contains(pos)) continue;
+            if (!allowedByList(player, world, pos)) continue;
             if (!wanted(player, world, pos)) continue;
             if (place(mc, player, world, pos)) {
                 nextPlace = tick + config.cooldownTicks;
@@ -195,9 +216,41 @@ public class AutoDrain implements ClientModInitializer {
         for (PlayerEntity other : world.getPlayers()) {
             if (other == self || other.isSpectator() || !other.isAlive()) continue;
             if (self != null && self.isTeammate(other)) continue;
+            // Beyaz listedekiler rakip sayilmaz
+            if (config.listMode == Config.ListMode.BEYAZ && config.isListed(other.getName().getString())) continue;
             if (other.getBoundingBox().expand(config.playerDistance).contains(point)) return true;
         }
         return false;
+    }
+
+    private boolean allowedByList(ClientPlayerEntity self, ClientWorld world, BlockPos water) {
+        if (config.listMode == Config.ListMode.KAPALI) return true;
+        String owner = waterOwner.get(water);
+        if (owner == null) owner = guessOwner(self, world, water);
+        boolean listed = owner != null && config.isListed(owner);
+        return config.listMode == Config.ListMode.BEYAZ ? !listed : listed;
+    }
+
+    // Oyun suyu kimin koydugunu soylemez: once elinde kova olan, sonra suya en cok bakan oyuncu
+    private String guessOwner(ClientPlayerEntity self, ClientWorld world, BlockPos water) {
+        Vec3d center = Vec3d.ofCenter(water);
+        String best = null;
+        double bestScore = -10;
+        for (PlayerEntity other : world.getPlayers()) {
+            if (other == self || other.isSpectator() || !other.isAlive()) continue;
+            Vec3d to = center.subtract(other.getEyePos());
+            if (to.length() > 6) continue;
+            boolean bucket = other.getMainHandStack().isOf(Items.BUCKET)
+                    || other.getMainHandStack().isOf(Items.WATER_BUCKET)
+                    || other.getOffHandStack().isOf(Items.BUCKET)
+                    || other.getOffHandStack().isOf(Items.WATER_BUCKET);
+            double score = (bucket ? 3 : 0) + other.getRotationVec(1.0f).dotProduct(to.normalize());
+            if (score > bestScore) {
+                bestScore = score;
+                best = other.getName().getString();
+            }
+        }
+        return best;
     }
 
     // Suyun akisini taklit eder: once asagi, altı doluysa yana en fazla 7 blok

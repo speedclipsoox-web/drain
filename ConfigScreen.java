@@ -25,7 +25,7 @@ public class ConfigScreen extends Screen {
 
     private final Screen parent;
     private final List<Row> rows = new ArrayList<>();
-    private int tab, confirmSlot, left, panelWidth;
+    private int tab, confirmSlot, left, panelWidth, step, buttonsY;
     private String status = "";
 
     public ConfigScreen(Screen parent) {
@@ -37,7 +37,10 @@ public class ConfigScreen extends Screen {
     protected void init() {
         Config c = AutoDrain.config;
         rows.clear();
-        panelWidth = Math.min(420, width - 8);
+        panelWidth = Math.min(460, width - 8);
+        // Ekran yüksekse satırlar arası açılır
+        step = Math.max(28, Math.min(38, (height - 72) / 6));
+        buttonsY = Math.max(216, 44 + 6 * step);
         left = (width - panelWidth) / 2;
 
         int tabWidth = (panelWidth - 8) / TABS.length;
@@ -86,14 +89,14 @@ public class ConfigScreen extends Screen {
                 preset("Güvenli", "Yavaş, dar açı, silahla", Config.safe());
                 preset("Dengeli", "Varsayılan ayarlar", Config.balanced());
                 preset("Serbest", "Anında, her yöne, her ağ", Config.free());
-                for (int slot = 1; slot <= 3; slot++) slotRow(slot, 130 + (slot - 1) * 26);
+                for (int slot = 1; slot <= 3; slot++) slotRow(slot, 46 + 3 * step + (slot - 1) * 26);
             }
         }
 
         addDrawableChild(ButtonWidget.builder(Text.literal("Varsayılana dön"), b -> apply(new Config(), "Sıfırlandı"))
-                .dimensions(width / 2 - 154, 216, 150, 20).build());
+                .dimensions(width / 2 - 154, buttonsY, 150, 20).build());
         addDrawableChild(ButtonWidget.builder(Text.literal("Kaydet ve çık"), b -> close())
-                .dimensions(width / 2 + 4, 216, 150, 20).build());
+                .dimensions(width / 2 + 4, buttonsY, 150, 20).build());
     }
 
     // ---- Görüş sekmesi ----
@@ -159,7 +162,7 @@ public class ConfigScreen extends Screen {
 
     // ---- Satırlar ----
     private int nextRow(String name, String text) {
-        int y = 42 + rows.size() * 28;
+        int y = 42 + rows.size() * step;
         rows.add(new Row(name, text, y));
         return y;
     }
@@ -169,7 +172,7 @@ public class ConfigScreen extends Screen {
         addDrawableChild(ButtonWidget.builder(onOff(get.getAsBoolean()), b -> {
             set.accept(!get.getAsBoolean());
             b.setMessage(onOff(get.getAsBoolean()));
-        }).tooltip(Tooltip.of(Text.literal(text))).dimensions(left + panelWidth - 104, y + 3, 96, 20).build());
+        }).tooltip(Tooltip.of(Text.literal(text))).dimensions(left + panelWidth - 104, y + (step - 22) / 2, 96, 20).build());
     }
 
     private static Text onOff(boolean on) {
@@ -179,7 +182,7 @@ public class ConfigScreen extends Screen {
     private void slider(String name, String text, double min, double max, double step, double current,
                         DoubleConsumer set, DoubleFunction<String> format) {
         int y = nextRow(name, text);
-        SliderWidget widget = makeSlider(left + panelWidth - 104, y + 3, 96, min, max, step, current, set, format);
+        SliderWidget widget = makeSlider(left + panelWidth - 104, y + (step - 22) / 2, 96, min, max, step, current, set, format);
         widget.setTooltip(Tooltip.of(Text.literal(text)));
         addDrawableChild(widget);
     }
@@ -208,7 +211,7 @@ public class ConfigScreen extends Screen {
     private void preset(String name, String text, Config values) {
         int y = nextRow(name, text);
         addDrawableChild(ButtonWidget.builder(Text.literal("Yükle"), b -> apply(values, name + " yüklendi"))
-                .dimensions(left + panelWidth - 104, y + 3, 96, 20).build());
+                .dimensions(left + panelWidth - 104, y + (step - 22) / 2, 96, 20).build());
     }
 
     private void slotRow(int slot, int y) {
@@ -246,11 +249,11 @@ public class ConfigScreen extends Screen {
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         // Panel ve kartlar düğmelerden önce çizilir
-        context.fill(left, 2, left + panelWidth, 239, PANEL);
+        context.fill(left, 2, left + panelWidth, buttonsY + 23, PANEL);
         context.fill(left, 2, left + panelWidth, 4, ACCENT);
         for (Row row : rows) {
-            context.fill(left + 4, row.y(), left + panelWidth - 4, row.y() + 26, CARD);
-            context.fill(left + 4, row.y(), left + 6, row.y() + 26, ACCENT);
+            context.fill(left + 4, row.y(), left + panelWidth - 4, row.y() + step - 2, CARD);
+            context.fill(left + 4, row.y(), left + 6, row.y() + step - 2, ACCENT);
         }
 
         super.render(context, mouseX, mouseY, delta);
@@ -258,9 +261,9 @@ public class ConfigScreen extends Screen {
         context.drawCenteredTextWithShadow(textRenderer, title, width / 2, 8, WHITE);
         int room = panelWidth - 122;
         for (Row row : rows) {
-            context.drawTextWithShadow(textRenderer, row.name(), left + 12, row.y() + 4, WHITE);
+            context.drawTextWithShadow(textRenderer, row.name(), left + 12, row.y() + (step - 22) / 2 + 1, WHITE);
             context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(row.text(), room),
-                    left + 12, row.y() + 15, GRAY);
+                    left + 12, row.y() + (step - 22) / 2 + 12 + (step - 28) / 3, GRAY);
         }
         if (tab == 3) drawView(context);
         if (tab == 4) context.drawCenteredTextWithShadow(textRenderer, status, width / 2, 206, ACCENT);

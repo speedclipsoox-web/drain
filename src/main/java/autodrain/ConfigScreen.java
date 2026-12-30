@@ -2,9 +2,11 @@ package autodrain;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.tooltip.Tooltip;
 import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.SliderWidget;
 import net.minecraft.text.Text;
+import net.minecraft.util.Formatting;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,12 +16,16 @@ import java.util.function.DoubleConsumer;
 import java.util.function.DoubleFunction;
 
 public class ConfigScreen extends Screen {
-    private static final String[] TABS = {"Genel", "Hedef", "Yerleştirme", "Profiller"};
+    private static final String[] TABS = {"Genel", "Hedef", "Koyma", "Görüş", "Profiller"};
+
+    private static final int PANEL = 0xD0101418, CARD = 0x30FFFFFF, ACCENT = 0xFF3DDC84;
+    private static final int WHITE = 0xFFFFFFFF, GRAY = 0xFFB0B8C0;
+
+    private record Row(String name, String text, int y) {}
 
     private final Screen parent;
-    private final List<String> help = new ArrayList<>(); // her satirin aciklamasi
-    private int tab;
-    private int confirmSlot; // uzerine yazma onayi bekleyen profil
+    private final List<Row> rows = new ArrayList<>();
+    private int tab, confirmSlot, left, panelWidth, step, buttonsY;
     private String status = "";
 
     public ConfigScreen(Screen parent) {
@@ -30,8 +36,14 @@ public class ConfigScreen extends Screen {
     @Override
     protected void init() {
         Config c = AutoDrain.config;
-        help.clear();
+        rows.clear();
+        panelWidth = Math.min(460, width - 8);
+        // Ekran yüksekse satırlar arası açılır
+        step = Math.max(28, Math.min(38, (height - 72) / 6));
+        buttonsY = Math.max(216, 44 + 6 * step);
+        left = (width - panelWidth) / 2;
 
+        int tabWidth = (panelWidth - 8) / TABS.length;
         for (int i = 0; i < TABS.length; i++) {
             int index = i;
             ButtonWidget button = ButtonWidget.builder(Text.literal(TABS[i]), b -> {
@@ -39,70 +51,167 @@ public class ConfigScreen extends Screen {
                 confirmSlot = 0;
                 status = "";
                 clearAndInit();
-            }).dimensions(width / 2 - 155 + i * 78, 24, 76, 20).build();
+            }).dimensions(left + 4 + i * tabWidth, 20, tabWidth - 2, 18).build();
             button.active = i != tab;
             addDrawableChild(button);
         }
 
-        if (tab == 0) {
-            toggle("Mod", () -> c.enabled, v -> c.enabled = v,
-                    "Her şeyi açar/kapatır. Oyunda R tuşu.");
-            toggle("Yemek yerken dur", () -> c.pauseWhileUsing, v -> c.pauseWhileUsing = v,
-                    "Elma, iksir, kalkan kullanırken slot değiştirmez.");
-            toggle("Sadece silah tutarken", () -> c.weaponOnly, v -> c.weaponOnly = v,
-                    "Kılıç, balta, gürz veya ağ tutarken çalışır.");
-            toggle("Eski slota dön", () -> c.switchBack, v -> c.switchBack = v,
-                    "Ağı koyunca önceki eşyana geri döner.");
-            toggle("Bildirim", () -> c.notify, v -> c.notify = v,
-                    "Su kapatılınca ekranda yazı gösterir.");
-            toggle("Kendi suyumu yok say", () -> c.ignoreOwnWater, v -> c.ignoreOwnWater = v,
-                    "Kovayla koyduğun suyu kapatmaz.");
-        } else if (tab == 1) {
-            toggle("Rakip şartı", () -> c.needPlayer, v -> c.needPlayer = v,
-                    "Sadece suyun yanında bir oyuncu varsa kapatır.");
-            slider("Rakip mesafesi", 1, 6, 0.5, c.playerDistance, v -> c.playerDistance = v,
-                    v -> String.format("%.1f blok", v), "Oyuncu suya en fazla bu kadar uzak olabilir.");
-            toggle("Sadece kendi ağlarım", () -> c.ownWebsOnly, v -> c.ownWebsOnly = v,
-                    "Sadece senin koyduğun ağın yanındaki suyu kapatır.");
-            toggle("Sadece ağı bozacak su", () -> c.onlyThreat, v -> c.onlyThreat = v,
-                    "Su akıp ağı yok edecekse kapatır, yoksa dokunmaz.");
-            slider("Ağa mesafe", 1, 5, 0.5, c.webDistance, v -> c.webDistance = v,
-                    v -> String.format("%.1f blok", v), "Üstteki KAPALIYKEN kullanılır.");
-            toggle("Eski suyu da kapat", () -> c.coverOld, v -> c.coverOld = v,
-                    "Mod kapalıyken veya sen gelmeden konan su da dahil.");
-        } else if (tab == 2) {
-            slider("Menzil", 1, 4.5, 0.1, c.range, v -> c.range = v,
-                    v -> String.format("%.1f blok", v), "Senden en fazla bu kadar uzağa ağ koyar.");
-            slider("Tepki gecikmesi", 0, 20, 1, c.delayTicks, v -> c.delayTicks = (int) v,
-                    v -> (int) v * 50 + " ms", "Su konduktan sonra beklenen süre. 0 = anında.");
-            slider("Ağlar arası bekleme", 1, 20, 1, c.cooldownTicks, v -> c.cooldownTicks = (int) v,
-                    v -> (int) v * 50 + " ms", "Art arda ağ harcamayı yavaşlatır.");
-            slider("Görüş açısı", 10, 180, 5, c.viewAngle, v -> c.viewAngle = (int) v,
-                    v -> v >= 180 ? "her yön" : (int) v + "°", "Nişangahına bu kadar yakın yerlere koyar.");
-            toggle("Görünmeyene koyma", () -> c.lineOfSight, v -> c.lineOfSight = v,
-                    "Duvar arkasına ve görmediğin yüze koymaz.");
-        } else {
-            preset("Güvenli", Config.safe(), "Yavaş, dar açı, sadece silah tutarken.");
-            preset("Dengeli", Config.balanced(), "Varsayılan ayarlar.");
-            preset("Serbest", Config.free(), "Anında, her yöne, her ağ için.");
-            for (int slot = 1; slot <= 3; slot++) {
-                slotRow(slot, 129 + (slot - 1) * 27);
+        switch (tab) {
+            case 0 -> {
+                toggle("Mod", "R tuşuyla da açılır", () -> c.enabled, v -> c.enabled = v);
+                toggle("Yemek yerken dur", "Elma, iksir, kalkan bölünmez", () -> c.pauseWhileUsing, v -> c.pauseWhileUsing = v);
+                toggle("Sadece silah tutarken", "Kılıç, balta, gürz, ağ", () -> c.weaponOnly, v -> c.weaponOnly = v);
+                toggle("Eski slota dön", "Ağdan sonra eşyana döner", () -> c.switchBack, v -> c.switchBack = v);
+                toggle("Bildirim", "Su kapanınca yazı gösterir", () -> c.notify, v -> c.notify = v);
+                toggle("Kendi suyumu yok say", "Senin kovana dokunmaz", () -> c.ignoreOwnWater, v -> c.ignoreOwnWater = v);
+            }
+            case 1 -> {
+                toggle("Rakip şartı", "Yakında rakip yoksa koymaz", () -> c.needPlayer, v -> c.needPlayer = v);
+                slider("Rakip mesafesi", "Rakip en fazla bu kadar uzakta", 1, 6, 0.5, c.playerDistance,
+                        v -> c.playerDistance = v, v -> String.format("%.1f blok", v));
+                toggle("Sadece kendi ağlarım", "Başkasının ağını korumaz", () -> c.ownWebsOnly, v -> c.ownWebsOnly = v);
+                toggle("Sadece ağı bozacak su", "Ağa akmayacak suya dokunmaz", () -> c.onlyThreat, v -> c.onlyThreat = v);
+                slider("Ağa mesafe", "Üstteki kapalıyken geçerli", 1, 5, 0.5, c.webDistance,
+                        v -> c.webDistance = v, v -> String.format("%.1f blok", v));
+                toggle("Eski suyu da kapat", "Önceden konan sular dahil", () -> c.coverOld, v -> c.coverOld = v);
+            }
+            case 2 -> {
+                slider("Menzil", "En uzak koyma mesafesi", 1, 4.5, 0.1, c.range,
+                        v -> c.range = v, v -> String.format("%.1f blok", v));
+                slider("Tepki gecikmesi", "İlk ağdan önce bekleme", 0, 20, 1, c.delayTicks,
+                        v -> c.delayTicks = (int) v, v -> (int) v * 50 + " ms");
+                slider("Ağlar arası bekleme", "Sonraki ağdan önce bekleme", 1, 20, 1, c.cooldownTicks,
+                        v -> c.cooldownTicks = (int) v, v -> (int) v * 50 + " ms");
+                toggle("Görünmeyene koyma", "Duvar arkasına koymaz", () -> c.lineOfSight, v -> c.lineOfSight = v);
+            }
+            case 3 -> initView(c);
+            default -> {
+                preset("Güvenli", "Yavaş, dar açı, silahla", Config.safe());
+                preset("Dengeli", "Varsayılan ayarlar", Config.balanced());
+                preset("Serbest", "Anında, her yöne, her ağ", Config.free());
+                for (int slot = 1; slot <= 3; slot++) slotRow(slot, 46 + 3 * step + (slot - 1) * 26);
             }
         }
 
-        addDrawableChild(ButtonWidget.builder(Text.literal("Varsayılana dön"), b -> {
-            AutoDrain.config = new Config();
-            clearAndInit();
-        }).dimensions(width / 2 - 154, 216, 150, 20).build());
-        addDrawableChild(ButtonWidget.builder(Text.literal("Bitti"), b -> close())
-                .dimensions(width / 2 + 4, 216, 150, 20).build());
+        addDrawableChild(ButtonWidget.builder(Text.literal("Varsayılana dön"), b -> apply(new Config(), "Sıfırlandı"))
+                .dimensions(width / 2 - 154, buttonsY, 150, 20).build());
+        addDrawableChild(ButtonWidget.builder(Text.literal("Kaydet ve çık"), b -> close())
+                .dimensions(width / 2 + 4, buttonsY, 150, 20).build());
     }
 
-    private void preset(String name, Config values, String text) {
-        addDrawableChild(ButtonWidget.builder(Text.literal(name + " ayarı yükle"),
-                b -> apply(values, name + " yüklendi"))
-                .dimensions(width / 2 - 100, rowY(), 200, 20).build());
-        help.add(text);
+    // ---- Görüş sekmesi ----
+    private void initView(Config c) {
+        addDrawableChild(makeSlider(left + 8, 42, panelWidth - 16, 10, 180, 5, c.viewAngle,
+                v -> c.viewAngle = (int) v, v -> "Görüş açısı: " + angleName((int) v)));
+        String[] names = {"Dar 30°", "Orta 60°", "Geniş 90°", "Her yön"};
+        int[] angles = {30, 60, 90, 180};
+        int w = (panelWidth - 16) / 4;
+        for (int i = 0; i < 4; i++) {
+            int angle = angles[i];
+            addDrawableChild(ButtonWidget.builder(Text.literal(names[i]), b -> {
+                c.viewAngle = angle;
+                clearAndInit();
+            }).dimensions(left + 8 + i * w, 64, w - 2, 18).build());
+        }
+    }
+
+    private static String angleName(int angle) {
+        return angle >= 180 ? "her yön" : "±" + angle + "°";
+    }
+
+    // Solda oyun ekranın (yeşil = ağ koyabileceği alan), sağda kuşbakışı koni
+    private void drawView(DrawContext context) {
+        int angle = AutoDrain.config.viewAngle;
+        int boxH = 90, boxW = 160;
+        int x = left + 12, y = 96;
+        double half = Math.tan(Math.toRadians(client.options.getFov().getValue()) / 2);
+        double limit = angle >= 90 ? Double.MAX_VALUE : Math.tan(Math.toRadians(angle));
+
+        context.fill(x - 1, y - 1, x + boxW + 1, y + boxH + 1, WHITE);
+        context.fill(x, y, x + boxW, y + boxH, 0xFF30363D);
+        int covered = 0;
+        for (int row = 0; row < boxH; row++) {
+            double dy = (row + 0.5 - boxH / 2.0) / (boxH / 2.0) * half;
+            if (Math.abs(dy) > limit) continue;
+            double dx = angle >= 90 ? 1e9 : Math.sqrt(limit * limit - dy * dy);
+            int reach = (int) Math.min(boxW / 2.0, dx / half * (boxH / 2.0));
+            context.fill(x + boxW / 2 - reach, y + row, x + boxW / 2 + reach, y + row + 1, 0x903DDC84);
+            covered += reach * 2;
+        }
+        context.fill(x + boxW / 2 - 4, y + boxH / 2, x + boxW / 2 + 5, y + boxH / 2 + 1, WHITE);
+        context.fill(x + boxW / 2, y + boxH / 2 - 4, x + boxW / 2 + 1, y + boxH / 2 + 5, WHITE);
+
+        int cx = left + panelWidth - 60, cy = y + 45, r = 42;
+        for (int px = -r; px < r; px += 2) {
+            for (int py = -r; py < r; py += 2) {
+                if (px * px + py * py > r * r) continue;
+                double off = Math.toDegrees(Math.abs(Math.atan2(px + 1, -(py + 1)))); // 0 = ileri
+                context.fill(cx + px, cy + py, cx + px + 2, cy + py + 2, off <= angle ? ACCENT : 0xFF30363D);
+            }
+        }
+        context.fill(cx - 2, cy - 2, cx + 2, cy + 2, WHITE); // sen
+
+        int percent = Math.round(covered * 100f / (boxW * boxH));
+        context.drawCenteredTextWithShadow(textRenderer, "Ekranının %" + percent + " kadarı",
+                x + boxW / 2, 190, WHITE);
+        context.drawCenteredTextWithShadow(textRenderer, "Kuşbakışı: " + Math.min(360, angle * 2) + "°",
+                cx, 190, WHITE);
+        context.drawCenteredTextWithShadow(textRenderer, "Yeşil alanın dışındaki yere ağ koyulmaz",
+                width / 2, 203, GRAY);
+    }
+
+    // ---- Satırlar ----
+    private int nextRow(String name, String text) {
+        int y = 42 + rows.size() * step;
+        rows.add(new Row(name, text, y));
+        return y;
+    }
+
+    private void toggle(String name, String text, BooleanSupplier get, Consumer<Boolean> set) {
+        int y = nextRow(name, text);
+        addDrawableChild(ButtonWidget.builder(onOff(get.getAsBoolean()), b -> {
+            set.accept(!get.getAsBoolean());
+            b.setMessage(onOff(get.getAsBoolean()));
+        }).tooltip(Tooltip.of(Text.literal(text))).dimensions(left + panelWidth - 104, y + (step - 22) / 2, 96, 20).build());
+    }
+
+    private static Text onOff(boolean on) {
+        return Text.literal(on ? "● AÇIK" : "○ KAPALI").formatted(on ? Formatting.GREEN : Formatting.RED);
+    }
+
+    private void slider(String name, String text, double min, double max, double step, double current,
+                        DoubleConsumer set, DoubleFunction<String> format) {
+        int y = nextRow(name, text);
+        SliderWidget widget = makeSlider(left + panelWidth - 104, y + (this.step - 22) / 2, 96, min, max, step, current, set, format);
+        widget.setTooltip(Tooltip.of(Text.literal(text)));
+        addDrawableChild(widget);
+    }
+
+    private SliderWidget makeSlider(int x, int y, int w, double min, double max, double step, double current,
+                                    DoubleConsumer set, DoubleFunction<String> format) {
+        double start = Math.max(0, Math.min(1, (current - min) / (max - min)));
+        return new SliderWidget(x, y, w, 20, Text.literal(format.apply(current)), start) {
+            private double real() {
+                return Math.round((min + value * (max - min)) / step) * step;
+            }
+
+            @Override
+            protected void updateMessage() {
+                setMessage(Text.literal(format.apply(real())));
+            }
+
+            @Override
+            protected void applyValue() {
+                set.accept(real());
+            }
+        };
+    }
+
+    // ---- Profiller ----
+    private void preset(String name, String text, Config values) {
+        int y = nextRow(name, text);
+        addDrawableChild(ButtonWidget.builder(Text.literal("Yükle"), b -> apply(values, name + " yüklendi"))
+                .dimensions(left + panelWidth - 104, y + (step - 22) / 2, 96, 20).build());
     }
 
     private void slotRow(int slot, int y) {
@@ -127,9 +236,8 @@ public class ConfigScreen extends Screen {
         }).dimensions(width / 2 + 4, y, 150, 20).build());
     }
 
-    // Ayarlarin kopyasini gecerli yap; modun acik/kapali durumu degismez
     private void apply(Config values, String message) {
-        values.enabled = AutoDrain.config.enabled;
+        values.enabled = AutoDrain.config.enabled; // modun açık/kapalı durumu değişmez
         AutoDrain.config = values;
         AutoDrain.config.save();
         confirmSlot = 0;
@@ -137,56 +245,28 @@ public class ConfigScreen extends Screen {
         clearAndInit();
     }
 
-    private int rowY() {
-        return 48 + help.size() * 27;
-    }
-
-    private void toggle(String name, BooleanSupplier get, Consumer<Boolean> set, String text) {
-        addDrawableChild(ButtonWidget.builder(label(name, get.getAsBoolean()), b -> {
-            set.accept(!get.getAsBoolean());
-            b.setMessage(label(name, get.getAsBoolean()));
-        }).dimensions(width / 2 - 100, rowY(), 200, 20).build());
-        help.add(text);
-    }
-
-    private static Text label(String name, boolean on) {
-        return Text.literal(name + ": " + (on ? "AÇIK" : "KAPALI"));
-    }
-
-    private void slider(String name, double min, double max, double step, double current,
-                        DoubleConsumer set, DoubleFunction<String> format, String text) {
-        double start = Math.max(0, Math.min(1, (current - min) / (max - min)));
-        addDrawableChild(new SliderWidget(width / 2 - 100, rowY(), 200, 20,
-                Text.literal(name + ": " + format.apply(current)), start) {
-            private double real() {
-                return Math.round((min + value * (max - min)) / step) * step;
-            }
-
-            @Override
-            protected void updateMessage() {
-                setMessage(Text.literal(name + ": " + format.apply(real())));
-            }
-
-            @Override
-            protected void applyValue() {
-                set.accept(real());
-            }
-        });
-        help.add(text);
-    }
-
+    // ---- Çizim ----
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+        // Panel ve kartlar düğmelerden önce çizilir
+        context.fill(left, 2, left + panelWidth, buttonsY + 23, PANEL);
+        context.fill(left, 2, left + panelWidth, 4, ACCENT);
+        for (Row row : rows) {
+            context.fill(left + 4, row.y(), left + panelWidth - 4, row.y() + step - 2, CARD);
+            context.fill(left + 4, row.y(), left + 6, row.y() + step - 2, ACCENT);
+        }
+
         super.render(context, mouseX, mouseY, delta);
-        context.drawCenteredTextWithShadow(textRenderer, title, width / 2, 10, 0xFFFFFFFF);
-        if (tab == 3) {
-            context.drawCenteredTextWithShadow(textRenderer, Text.literal(status),
-                    width / 2, 206, 0xFF55FF55);
+
+        context.drawCenteredTextWithShadow(textRenderer, title, width / 2, 8, WHITE);
+        int room = panelWidth - 122;
+        for (Row row : rows) {
+            context.drawTextWithShadow(textRenderer, row.name(), left + 12, row.y() + (step - 22) / 2 + 1, WHITE);
+            context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(row.text(), room),
+                    left + 12, row.y() + (step - 22) / 2 + 12 + (step - 28) / 3, GRAY);
         }
-        for (int i = 0; i < help.size(); i++) {
-            context.drawCenteredTextWithShadow(textRenderer, Text.literal(help.get(i)),
-                    width / 2, 69 + i * 27, 0xFFAAAAAA);
-        }
+        if (tab == 3) drawView(context);
+        if (tab == 4) context.drawCenteredTextWithShadow(textRenderer, status, width / 2, 206, ACCENT);
     }
 
     @Override

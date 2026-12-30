@@ -3,7 +3,14 @@ package autodrain;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.block.BedBlock;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.ButtonBlock;
+import net.minecraft.block.DoorBlock;
+import net.minecraft.block.FenceGateBlock;
+import net.minecraft.block.LeverBlock;
+import net.minecraft.block.TrapdoorBlock;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -29,6 +36,9 @@ import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -50,7 +60,10 @@ public class AutoDrain implements ClientModInitializer {
     // Senin (veya modun) koydugu aglar -> koyuldugu tick. 60 sn hatirlanir.
     private final Map<BlockPos, Long> myWebs = new HashMap<>();
     private Set<BlockPos> knownWebs = null;
+    private final Map<BlockPos, Long> washedAt = new HashMap<>();
     private int returnSlot = -1;
+    private int usedSlot = -1;
+    private boolean hadWaterBucket;
 
     @Override
     public void onInitializeClient() {
@@ -73,6 +86,7 @@ public class AutoDrain implements ClientModInitializer {
             targets.clear();
             ownWater.clear();
             myWebs.clear();
+            washedAt.clear();
             knownWebs = null;
             returnSlot = -1;
         }
@@ -85,16 +99,23 @@ public class AutoDrain implements ClientModInitializer {
 
         // Yerlestirmeden bir tick sonra eski slota don
         if (returnSlot >= 0 && tick >= nextPlace - config.cooldownTicks + 1) {
-            player.getInventory().setSelectedSlot(returnSlot);
+            if (player.getInventory().getSelectedSlot() == usedSlot) {
+                player.getInventory().setSelectedSlot(returnSlot);
+            }
             returnSlot = -1;
         }
 
-        if (mc.options.useKey.isPressed() && player.getMainHandStack().isOf(Items.WATER_BUCKET)) {
-            ownBucketUntil = tick + 15;
+        boolean waterBucket = player.getMainHandStack().isOf(Items.WATER_BUCKET);
+        boolean emptied = hadWaterBucket && player.getMainHandStack().isOf(Items.BUCKET);
+        if (emptied || (waterBucket && mc.options.useKey.isPressed() && player.handSwinging)) {
+            ownBucketUntil = tick + 6;
         }
+        hadWaterBucket = waterBucket;
 
-        if (player.getMainHandStack().isOf(Items.COBWEB) || player.getOffHandStack().isOf(Items.COBWEB)) {
-            holdingWebUntil = tick + 10;
+        // Ag sadece elinde ag varken elini salladiysan (koyduysan) senin sayilir
+        if (player.handSwinging && (player.getMainHandStack().isOf(Items.COBWEB)
+                || player.getOffHandStack().isOf(Items.COBWEB))) {
+            holdingWebUntil = tick + 5;
         }
         trackWebs(player, world);
 
@@ -111,20 +132,25 @@ public class AutoDrain implements ClientModInitializer {
         knownWater = water;
         lastCenter = center.toImmutable();
         targets.keySet().removeIf(pos -> !water.contains(pos));
+        ownWater.retainAll(water);
         // Mod kapaliyken konulan sular "eski su" olur
         if (!config.enabled) targets.clear();
 
         if (!config.enabled || mc.currentScreen != null || tick < nextPlace) return;
+        if (!player.isAlive() || player.isSpectator()) return;
+        if (mc.interactionManager.isBreakingBlock()) return; // kazarken slot degistirme
         if (config.pauseWhileUsing && player.isUsingItem()) return;
         if (config.weaponOnly && !holdingWeapon(player)) return;
 
-        for (BlockPos pos : config.coverOld ? water : targets.keySet()) {
+        List<BlockPos> order = new ArrayList<>(config.coverOld ? water : targets.keySet());
+        order.sort(Comparator.comparingDouble(pos -> priority(player, pos)));
+        for (BlockPos pos : order) {
             if (tick - targets.getOrDefault(pos, 0L) < config.delayTicks) continue;
             if (config.ignoreOwnWater && ownWater.contains(pos)) continue;
             if (!wanted(player, world, pos)) continue;
             if (place(mc, player, world, pos)) {
                 nextPlace = tick + config.cooldownTicks;
-                holdingWebUntil = tick + 10;
+                myWebs.put(pos, tick);
                 if (config.notify) player.sendMessage(Text.literal("AutoDrain: su kapatıldı"), true);
                 break;
             }
@@ -146,6 +172,13 @@ public class AutoDrain implements ClientModInitializer {
         return found;
     }
 
+    // Kucuk deger once: aglarina en yakin, sonra sana en yakin su
+    private double priority(ClientPlayerEntity player, BlockPos water) {
+        double web = 100;
+        for (BlockPos p : myWebs.keySet()) web = Math.min(web, p.getSquaredDistance(water));
+        return web * 1000 + player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(water));
+    }
+
     private boolean wanted(ClientPlayerEntity self, ClientWorld world, BlockPos water) {
         if (config.onlyThreat) {
             if (!wouldBreakWeb(world, water)) return false;
@@ -153,10 +186,16 @@ public class AutoDrain implements ClientModInitializer {
             return false;
         }
         if (!config.needPlayer) return true;
-        Vec3d center = Vec3d.ofCenter(water);
+        return playerNear(world, Vec3d.ofCenter(water));
+    }
+
+    // Kendin ve takim arkadaslarin rakip sayilmaz
+    private boolean playerNear(ClientWorld world, Vec3d point) {
+        ClientPlayerEntity self = MinecraftClient.getInstance().player;
         for (PlayerEntity other : world.getPlayers()) {
             if (other == self || other.isSpectator() || !other.isAlive()) continue;
-            if (other.getBoundingBox().expand(config.playerDistance).contains(center)) return true;
+            if (self != null && self.isTeammate(other)) continue;
+            if (other.getBoundingBox().expand(config.playerDistance).contains(point)) return true;
         }
         return false;
     }
@@ -177,12 +216,48 @@ public class AutoDrain implements ClientModInitializer {
                 continue;
             }
             if (dist >= 7) continue;
-            for (Direction dir : Direction.Type.HORIZONTAL) {
+            for (Direction dir : flowDirections(world, pos)) {
                 BlockPos next = pos.offset(dir);
                 if (canFlowInto(world, next) && spread.putIfAbsent(next, dist + 1) == null) queue.add(next);
             }
         }
         return false;
+    }
+
+    // En yakin cukura (4 blok icinde) giden yonler; cukur yoksa dort yon
+    private List<Direction> flowDirections(ClientWorld world, BlockPos pos) {
+        List<Direction> result = new ArrayList<>();
+        int best = 1000;
+        for (Direction dir : Direction.Type.HORIZONTAL) {
+            BlockPos next = pos.offset(dir);
+            if (!canFlowInto(world, next)) continue;
+            int distance = dropDistance(world, next, pos);
+            if (distance < best) {
+                best = distance;
+                result.clear();
+            }
+            if (distance == best) result.add(dir);
+        }
+        return result;
+    }
+
+    private int dropDistance(ClientWorld world, BlockPos start, BlockPos source) {
+        Set<BlockPos> seen = new HashSet<>();
+        seen.add(source);
+        seen.add(start);
+        List<BlockPos> layer = List.of(start);
+        for (int step = 1; step <= 4 && !layer.isEmpty(); step++) {
+            List<BlockPos> nextLayer = new ArrayList<>();
+            for (BlockPos pos : layer) {
+                if (canFlowInto(world, pos.down())) return step;
+                for (Direction dir : Direction.Type.HORIZONTAL) {
+                    BlockPos next = pos.offset(dir);
+                    if (canFlowInto(world, next) && seen.add(next)) nextLayer.add(next);
+                }
+            }
+            layer = nextLayer;
+        }
+        return 1000;
     }
 
     private boolean canFlowInto(ClientWorld world, BlockPos pos) {
@@ -191,8 +266,11 @@ public class AutoDrain implements ClientModInitializer {
     }
 
     private boolean isTargetWeb(ClientWorld world, BlockPos pos) {
-        if (!world.getBlockState(pos).isOf(Blocks.COBWEB)) return false;
-        return !config.ownWebsOnly || myWebs.containsKey(pos);
+        boolean web = world.getBlockState(pos).isOf(Blocks.COBWEB);
+        // Su senin agini coktan yikadiysa da orasi korunmaya deger
+        boolean washed = myWebs.containsKey(pos) && world.getFluidState(pos).isIn(FluidTags.WATER);
+        boolean target = washed || (web && (!config.ownWebsOnly || myWebs.containsKey(pos)));
+        return target && (!config.needPlayer || playerNear(world, Vec3d.ofCenter(pos)));
     }
 
     private boolean nearMyWeb(BlockPos water) {
@@ -216,7 +294,17 @@ public class AutoDrain implements ClientModInitializer {
             }
         }
         knownWebs = webs;
-        myWebs.values().removeIf(placed -> tick - placed > 1200);
+        myWebs.entrySet().removeIf(e -> {
+            BlockPos pos = e.getKey();
+            if (tick - e.getValue() > 1200) return true;
+            if (world.getBlockState(pos).isOf(Blocks.COBWEB)) {
+                washedAt.remove(pos);
+                return false;
+            }
+            if (!world.getFluidState(pos).isIn(FluidTags.WATER)) return true; // kirilmis
+            return tick - washedAt.computeIfAbsent(pos, k -> tick) > 40;      // 2 sn once yikanmis
+        });
+        washedAt.keySet().retainAll(myWebs.keySet());
     }
 
     private boolean holdingWeapon(ClientPlayerEntity player) {
@@ -243,32 +331,82 @@ public class AutoDrain implements ClientModInitializer {
     }
 
     private boolean place(MinecraftClient mc, ClientPlayerEntity player, ClientWorld world, BlockPos water) {
+        Hand hand = Hand.MAIN_HAND;
         int slot = -1;
-        for (int i = 0; i < 9; i++) {
-            if (player.getInventory().getStack(i).isOf(Items.COBWEB)) { slot = i; break; }
+        if (player.getOffHandStack().isOf(Items.COBWEB)) {
+            hand = Hand.OFF_HAND; // slot degistirmeye gerek yok
+        } else {
+            for (int i = 0; i < 9; i++) {
+                if (player.getInventory().getStack(i).isOf(Items.COBWEB)) { slot = i; break; }
+            }
+            if (slot < 0) return false;
         }
-        if (slot < 0) return false;
 
-        // Suyun yanindaki bir blogun yuzune tikla (mevcut orumcek agi da olur)
+        BlockHitResult target = findFace(player, world, water);
+        if (target == null) return false;
+
+        int previous = player.getInventory().getSelectedSlot();
+        if (slot >= 0) player.getInventory().setSelectedSlot(slot);
+        var result = mc.interactionManager.interactBlock(player, hand, target);
+        if (result.isAccepted()) player.swingHand(hand);
+        if (slot >= 0 && config.switchBack && previous != slot) {
+            if (returnSlot < 0) returnSlot = previous;
+            usedSlot = slot;
+        }
+        return result.isAccepted();
+    }
+
+    // Suyun yanindaki bloklardan tiklanabilecek, bakisina en yakin yuzu sec
+    private BlockHitResult findFace(ClientPlayerEntity player, ClientWorld world, BlockPos water) {
+        double reach = Math.min(config.range, player.getBlockInteractionRange());
+        Vec3d eye = player.getEyePos();
+        Vec3d look = player.getRotationVec(1.0f);
+        BlockHitResult best = null;
+        double bestScore = -2;
+
         for (Direction dir : Direction.values()) {
             BlockPos support = water.offset(dir);
             BlockState state = world.getBlockState(support);
             if (state.isReplaceable() || state.getOutlineShape(world, support).isEmpty()) continue;
+            if (!player.isSneaking() && opensOnClick(world, support, state)) continue;
 
             Direction side = dir.getOpposite();
-            Vec3d hit = Vec3d.ofCenter(support).add(Vec3d.of(side.getVector()).multiply(0.5));
-            if (player.getEyePos().distanceTo(hit) > Math.min(config.range, player.getBlockInteractionRange())) continue;
-            if (!inView(player, hit)) continue;
-            if (config.lineOfSight && !visible(player, world, support, side, hit)) continue;
+            Vec3d normal = Vec3d.of(side.getVector());
+            Vec3d face = Vec3d.ofCenter(support).add(normal.multiply(0.5));
+            // Yuzun ortasi ve kenarlara yakin 4 nokta: kismen gorunen yuzler de bulunur
+            Direction.Axis axis = side.getAxis();
+            Vec3d u = axis == Direction.Axis.X ? new Vec3d(0, 0.35, 0) : new Vec3d(0.35, 0, 0);
+            Vec3d v = axis == Direction.Axis.Z ? new Vec3d(0, 0.35, 0) : new Vec3d(0, 0, 0.35);
+            for (Vec3d hit : new Vec3d[]{face, face.add(u), face.subtract(u), face.add(v), face.subtract(v)}) {
+                if (eye.distanceTo(hit) > reach || !inView(player, hit)) continue;
+                if (config.lineOfSight && !visible(player, world, support, side, hit)) continue;
+                if (playerInWay(player, world, eye, hit)) continue; // baska noktada bosluk olabilir
+                double score = look.dotProduct(hit.subtract(eye).normalize());
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = new BlockHitResult(hit, side, support, false);
+                }
+            }
+        }
+        return best;
+    }
 
-            int previous = player.getInventory().getSelectedSlot();
-            player.getInventory().setSelectedSlot(slot);
-            var result = mc.interactionManager.interactBlock(player, Hand.MAIN_HAND,
-                    new BlockHitResult(hit, side, support, false));
-            if (result.isAccepted()) player.swingHand(Hand.MAIN_HAND);
-            if (config.switchBack && previous != slot && returnSlot < 0) returnSlot = previous;
-            return result.isAccepted();
+    // Gozunle hedef nokta arasinda bir oyuncu var mi
+    private boolean playerInWay(ClientPlayerEntity self, ClientWorld world, Vec3d eye, Vec3d hit) {
+        for (PlayerEntity other : world.getPlayers()) {
+            if (other == self || other.isSpectator() || !other.isAlive()) continue;
+            if (other.getBoundingBox().raycast(eye, hit).isPresent()) return true;
         }
         return false;
     }
+
+    // Sag tikla acilan bloklara tiklama: ag koymak yerine sandik/kapi acilir
+    private boolean opensOnClick(ClientWorld world, BlockPos pos, BlockState state) {
+        Block block = state.getBlock();
+        return state.hasBlockEntity() || state.createScreenHandlerFactory(world, pos) != null
+                || block instanceof DoorBlock || block instanceof TrapdoorBlock
+                || block instanceof FenceGateBlock || block instanceof ButtonBlock
+                || block instanceof LeverBlock || block instanceof BedBlock;
+    }
+
 }
